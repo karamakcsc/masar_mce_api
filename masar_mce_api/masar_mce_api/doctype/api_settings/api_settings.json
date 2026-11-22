@@ -24,6 +24,7 @@
   "tab_master_data",
   "section_break_item_api",
   "item_api_enabled",
+  "item_exist_action",
   "item_group_action",
   "item_stock_uom_action",
   "item_barcode_action",
@@ -31,6 +32,7 @@
   "item_supplier_action",
   "item_local_zone_tax_action",
   "item_free_zone_tax_action",
+  "item_brand_action",
   "section_break_item_defaults",
   "default_parent_item_group",
   "minimal_supplier_group",
@@ -41,6 +43,7 @@
   "tax_rate_mapping",
   "section_break_supplier_api",
   "supplier_api_enabled",
+  "supplier_exist_action",
   "supplier_country_action",
   "supplier_group_action",
   "supplier_territory_action",
@@ -189,6 +192,14 @@
    "default": "0"
   },
   {
+   "fieldname": "item_exist_action",
+   "fieldtype": "Select",
+   "label": "Exist Item",
+   "options": "Stop\nUpdate",
+   "default": "Stop",
+   "description": "When the received item_code already exists: Stop rejects the record; Update changes only the tags sent."
+  },
+  {
    "fieldname": "item_group_action",
    "fieldtype": "Select",
    "label": "Missing Item Group",
@@ -239,6 +250,13 @@
    "options": "Stop\nCreate",
    "default": "Stop",
    "description": "Create uses Tax Template Company / Account below."
+  },
+  {
+   "fieldname": "item_brand_action",
+   "fieldtype": "Select",
+   "label": "Missing Brand",
+   "options": "Stop\nCreate",
+   "default": "Stop"
   },
   {
    "fieldname": "section_break_item_defaults",
@@ -298,6 +316,14 @@
    "fieldtype": "Check",
    "label": "Supplier API Enabled",
    "default": "0"
+  },
+  {
+   "fieldname": "supplier_exist_action",
+   "fieldtype": "Select",
+   "label": "Exist Supplier",
+   "options": "Stop\nUpdate",
+   "default": "Stop",
+   "description": "When the received supplier_code already exists: Stop rejects the record; Update changes only the tags sent."
   },
   {
    "fieldname": "supplier_country_action",
@@ -464,7 +490,7 @@
  "idx": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-10-07 01:00:00.000000",
+ "modified": "2026-11-22 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Masar MCE API",
  "name": "API Settings",

@@ -237,6 +237,7 @@ def _save_transaction(raw, log_name, request_id):
             "status": "Rejected",
             "record": None,
             "reason": _("Unexpected system error while saving this transaction. It has been logged for investigation."),
+            "warnings": [],
         }
 
     return {
@@ -244,6 +245,7 @@ def _save_transaction(raw, log_name, request_id):
         "status": doc.validation_status,
         "record": doc.name,
         "reason": doc.rejection_reason,
+        "warnings": doc.warnings.split("\n") if doc.warnings else [],
     }
 
 

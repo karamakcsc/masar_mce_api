@@ -16,6 +16,9 @@ The agreement is inserted as Draft (workflow initial state) and never
 submitted here: submission belongs to masar_mce's dual-entry pricing
 verification / approval workflow.
 
+Any other Blanket Order field (header) or Blanket Order Item field (row)
+sent under its fieldname is accepted, see masar_mce_api.tag_rules.
+
 Rules enforced in code: this API never creates Items, Suppliers or
 penalties - custom_penalties is never written.
 """
@@ -27,7 +30,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate
 
-from masar_mce_api import pricing
+from masar_mce_api import pricing, tag_rules
 from masar_mce_api.master_data.common import (
 	CREATE,
 	Rejected,
@@ -59,6 +62,25 @@ ITEM_OPTIONAL = {
 }
 
 
+HEADER_TAGS = frozenset(
+	(
+		"order_no", "supplier", "custom_supplier_agreement_type", "custom_pricing_type", "from_date",
+		"to_date", "company", "order_date", "custom_title", "terms", "custom_other_terms",
+		"custom_penalties", "items", *AGREEMENT_OPTIONAL,
+	)
+)
+ROW_TAGS = frozenset(("item_code", "qty", *pricing.PRICE_FIELDS, *ITEM_OPTIONAL))
+# Required on top of the Blanket Order DocType's own mandatory fields.
+HEADER_REQUIRED = (
+	"order_no", "supplier", "custom_supplier_agreement_type", "custom_pricing_type",
+	"from_date", "to_date", "items",
+)
+# Mandatory Blanket Order fields the API fills itself (defaults / settings).
+HEADER_API_FILLS = ("naming_series", "custom_title", "blanket_order_type", "company", "custom_status")
+HEADER_MANAGED = ("blanket_order_type", "custom_status")
+ROW_MANAGED = ()
+
+
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
@@ -66,8 +88,7 @@ ITEM_OPTIONAL = {
 def _parse_date(raw, field, ctx):
 	value = clean(raw)
 	if not value:
-		ctx.reject(_("{0} is required").format(field))
-		return None
+		return None  # missing tag already reported
 	for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
 		try:
 			return datetime.strptime(value, fmt).date()
@@ -134,8 +155,7 @@ def _local_tax_rates(item_codes):
 
 def _resolve_supplier(ctx, code):
 	if not code:
-		ctx.reject(_("supplier is required"))
-		return None
+		return None  # missing tag already reported
 	name = resolve_supplier_by_code(code)
 	if not name:
 		ctx.reject(_("Supplier does not exist: {0}").format(code))
@@ -149,8 +169,7 @@ def _resolve_supplier(ctx, code):
 
 def _resolve_agreement_type(ctx, value):
 	if not value:
-		ctx.reject(_("custom_supplier_agreement_type is required"))
-		return None
+		return None  # missing tag already reported
 	existing = cached_exists("Supplier Agreement Type", value)
 	if existing:
 		if frappe.get_cached_value("Supplier Agreement Type", existing, "disabled"):
@@ -173,8 +192,7 @@ def _resolve_agreement_type(ctx, value):
 def _resolve_pricing_type(ctx, value):
 	allowed = pricing_type_options()
 	if not value:
-		ctx.reject(_("custom_pricing_type is required. Allowed values: {0}").format(", ".join(allowed)))
-		return None
+		return None  # missing tag already reported
 	if value not in allowed:
 		ctx.reject(_("Invalid pricing type: {0}. Allowed values: {1}").format(value, ", ".join(allowed)))
 		return None
@@ -262,8 +280,10 @@ def _check_duplicate(ctx, order_no):
 def _parse_items(ctx, raw_items):
 	if isinstance(raw_items, dict):
 		raw_items = [raw_items]
-	if not isinstance(raw_items, list) or not raw_items:
-		ctx.reject(_("items must contain at least one row"))
+	if raw_items in (None, "", []):
+		return []  # missing tag already reported
+	if not isinstance(raw_items, list):
+		ctx.reject(_("items must be a list"))
 		return []
 
 	rows, seen = [], set()
@@ -271,16 +291,18 @@ def _parse_items(ctx, raw_items):
 		if not isinstance(raw, dict):
 			ctx.reject(_("Item row {0} must be an object").format(idx))
 			continue
+		row_missing = tag_rules.missing_tags(raw, ("item_code", "qty"), "Blanket Order Item")
+		if row_missing:
+			ctx.reject(_("Item row {0}: Missing mandatory tags: {1}").format(idx, ", ".join(row_missing)))
 		code = clean(raw.get("item_code"))
 		if not code:
-			ctx.reject(_("Item row {0}: item_code is required").format(idx))
 			continue
 		if code in seen:
 			ctx.reject(_("Item {0} appears more than once").format(code))
 			continue
 		seen.add(code)
 
-		qty = _number(raw.get("qty"), _("Item {0}: qty").format(code), ctx, required=True)
+		qty = _number(raw.get("qty"), _("Item {0}: qty").format(code), ctx)
 		if qty is not None and qty <= 0:
 			ctx.reject(_("Item {0}: qty must be greater than zero").format(code))
 		received = {}
@@ -292,7 +314,10 @@ def _parse_items(ctx, raw_items):
 		if received[pricing.MARKUP] is not None and received[pricing.MARKUP] < 0:
 			ctx.reject(_("Item {0}: custom_markup_percentage must not be negative").format(code))
 
-		extra = {}
+		extra = tag_rules.extra_values(
+			raw, ROW_TAGS, "Blanket Order Item", ctx.reasons, ctx.warnings,
+			managed=ROW_MANAGED, prefix=_("Item row {0}: ").format(idx),
+		)
 		for field, cast in ITEM_OPTIONAL.items():
 			if raw.get(field) not in (None, ""):
 				extra[field] = cast(raw.get(field))
@@ -406,8 +431,10 @@ def _warning_html(differences):
 def process(raw, ctx):
 	order_no = clean(raw.get("order_no"))
 	if not order_no:
-		raise Rejected(_("order_no is required"))
+		ctx.extra["missing_tags"] = ["order_no"]
+		raise Rejected(_("Missing mandatory tags: {0}").format("order_no"))
 	_check_duplicate(ctx, order_no)
+	tag_rules.check_required(ctx, raw, HEADER_REQUIRED, "Blanket Order", api_fills=HEADER_API_FILLS)
 
 	supplier = _resolve_supplier(ctx, clean(raw.get("supplier")))
 	agreement_type = _resolve_agreement_type(ctx, clean(raw.get("custom_supplier_agreement_type")))
@@ -422,6 +449,9 @@ def process(raw, ctx):
 	other_terms = _resolve_other_terms(ctx, raw.get("custom_other_terms"))
 	_check_penalties(ctx, raw.get("custom_penalties"))
 
+	extras = tag_rules.extra_values(
+		raw, HEADER_TAGS, "Blanket Order", ctx.reasons, ctx.warnings, managed=HEADER_MANAGED
+	)
 	rows = _parse_items(ctx, raw.get("items"))
 	rows = _filter_missing_items(ctx, rows) if rows else rows
 
@@ -443,6 +473,7 @@ def process(raw, ctx):
 	ctx.apply_plans()  # raises Rejected with every reason collected above
 
 	bo = frappe.new_doc("Blanket Order")
+	bo.update(extras)
 	bo.blanket_order_type = "Purchasing"
 	bo.supplier = supplier
 	bo.custom_title = clean(raw.get("custom_title")) or f"اتفاقية: {supplier}"  # same default as the form

@@ -4,6 +4,7 @@ from frappe.utils import flt
 
 CREATE = "Create"
 STOP = "Stop"
+UPDATE = "Update"
 
 
 class Rejected(Exception):
@@ -96,6 +97,7 @@ class RecordContext:
 		self.warnings = []  # data received but not used, kept on the record
 		self.supplier = None  # Supplier the record belongs to, for the record
 		self.extra = {}  # API-specific keys added to this record's response
+		self.status = "Created"  # "Updated" when an existing record was updated
 
 	def reject(self, reason):
 		self.reasons.append(reason)

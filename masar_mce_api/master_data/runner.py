@@ -79,21 +79,23 @@ def receive(kind):
 		return response
 
 	created = sum(1 for r in results if r["status"] == "Created")
-	rejected = len(results) - created
+	updated = sum(1 for r in results if r["status"] == "Updated")
+	rejected = len(results) - created - updated
 	response = {
 		"success": True,
 		"total": len(results),
 		"created": created,
+		"updated": updated,
 		"rejected": rejected,
 		"records": results,
 	}
 	if rejected == 0:
 		status = "Success"
-	elif created == 0:
+	elif created + updated == 0:
 		status = "Failed"
 	else:
 		status = "Partial Success"
-	_finish_log(log, started_at, response, status, len(results), created, rejected)
+	_finish_log(log, started_at, response, status, len(results), created + updated, rejected)
 	return response
 
 
@@ -130,7 +132,7 @@ def _process_record(api, raw, idx, log_name, request_id):
 	record = frappe.new_doc("MCE Master Data Record")
 	record.record_type = api.record_type
 	record.external_key = key
-	record.status = "Rejected" if reasons else "Created"
+	record.status = "Rejected" if reasons else ctx.status
 	record.rejection_reason = " | ".join(reasons) or None
 	record.auto_created = "\n".join(ctx.auto_created) or None
 	record.warnings = "\n".join(ctx.warnings) or None

@@ -7,7 +7,11 @@ from frappe.model.document import Document
 from frappe.utils import now_datetime
 
 from masar_mce_api.utils import get_active_supplier_agreement, resolve_purchase_order_for_agreement_item
-from masar_mce_api.validators import run_validation
+from masar_mce_api.validators import extra_tag_values, run_validation
+
+
+def _row_extras(row_extras, idx):
+	return row_extras[idx] if idx < len(row_extras) else {}
 
 
 def _auto_submit_enabled():
@@ -43,17 +47,20 @@ class MCEInventoryTransaction(Document):
 		Draft left for manual review should still go through the normal
 		warehouse-manager approval step."""
 		company = frappe.db.get_value("Warehouse", self.source_warehouse, "company")
+		header_extras, row_extras = extra_tag_values(self)
 		se = frappe.new_doc("Stock Entry")
+		se.update(header_extras)
 		se.stock_entry_type = "سند تدوير"
 		se.purpose = "Material Transfer"
 		se.company = company
 		se.posting_date = self.posting_date
 		se.posting_time = self.posting_time
 		se.set_posting_time = 1
-		for row in self.items:
+		for idx, row in enumerate(self.items):
 			se.append(
 				"items",
 				{
+					**_row_extras(row_extras, idx),
 					"item_code": row.item_code,
 					"qty": row.qty,
 					"basic_rate": row.rate,
@@ -76,7 +83,9 @@ class MCEInventoryTransaction(Document):
 		rate. masar_mce's own Stock Entry.on_submit re-checks the Party
 		Specific Items and posts the supplier GL entries."""
 		company = frappe.db.get_value("Warehouse", self.source_warehouse, "company")
+		header_extras, row_extras = extra_tag_values(self)
 		se = frappe.new_doc("Stock Entry")
+		se.update(header_extras)
 		se.stock_entry_type = "إرجاع إلى المورد"
 		se.purpose = "Material Issue"
 		se.company = company
@@ -85,10 +94,11 @@ class MCEInventoryTransaction(Document):
 		se.posting_time = self.posting_time
 		se.set_posting_time = 1
 		se.remarks = self.remarks
-		for row in self.items:
+		for idx, row in enumerate(self.items):
 			se.append(
 				"items",
 				{
+					**_row_extras(row_extras, idx),
 					"item_code": row.item_code,
 					"qty": row.qty,
 					"s_warehouse": self.source_warehouse,
@@ -107,7 +117,9 @@ class MCEInventoryTransaction(Document):
 		Purchase Receipt.before_insert::set_purchase_order_rate() picks up the
 		agreed rate instead of zeroing it."""
 		company = frappe.db.get_value("Warehouse", self.target_warehouse, "company")
+		header_extras, row_extras = extra_tag_values(self)
 		pr = frappe.new_doc("Purchase Receipt")
+		pr.update(header_extras)
 		pr.supplier = self.supplier
 		pr.company = company
 		pr.posting_date = self.posting_date
@@ -115,7 +127,7 @@ class MCEInventoryTransaction(Document):
 		pr.set_posting_time = 1
 		pr.custom_request_date = self.posting_date
 		pr.set_warehouse = self.target_warehouse
-		for row in self.items:
+		for idx, row in enumerate(self.items):
 			agreement = get_active_supplier_agreement(row.item_code)
 			po_item = resolve_purchase_order_for_agreement_item(row.item_code, agreement, self.supplier)
 			if not po_item:
@@ -127,6 +139,7 @@ class MCEInventoryTransaction(Document):
 			pr.append(
 				"items",
 				{
+					**_row_extras(row_extras, idx),
 					"item_code": row.item_code,
 					"received_qty": row.qty,
 					"qty": row.qty,

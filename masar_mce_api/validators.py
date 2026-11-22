@@ -8,10 +8,13 @@ rejection_reason and never raises for a business-rule failure, since a
 Rejected transaction still has to be saved.
 """
 
+import json
 from datetime import datetime
 
 import frappe
 from frappe import _
+
+from masar_mce_api import tag_rules
 
 from masar_mce_api.utils import (
 	get_active_supplier_agreement,
@@ -37,6 +40,98 @@ WAREHOUSE_RULES = {
 	"H1": {"source_type": "سوق", "target_type": "سوق"},
 	"H3": {"source_type": "مستودع", "target_type": "مستودع"},
 }
+
+
+# Tags of the API contract; any other tag is matched against the fields of
+# the document the transaction creates (Stock Entry / Purchase Receipt).
+HEADER_TAGS = frozenset(
+	("transaction_type", "voucher_id", "posting_datetime", "remarks", "supplier", "source_warehouse", "target_warehouse", "items")
+)
+ROW_TAGS = frozenset(("item_code", "qty", "rate", "amount", "supplier_agreement"))
+ROW_REQUIRED = ("item_code", "qty", "rate")
+# tag -> MCE Inventory Transaction field holding it
+TAG_FIELDS = {
+	"transaction_type": "transaction_type",
+	"voucher_id": "voucher_id",
+	"posting_datetime": "posting_datetime_raw",
+	"supplier": "supplier_raw",
+	"source_warehouse": "source_warehouse_no",
+	"target_warehouse": "target_warehouse_no",
+}
+TYPE_REQUIRED = {
+	"G1G": ("target_warehouse", "supplier"),
+	"S1": ("source_warehouse", "supplier"),
+	"F1": ("source_warehouse", "target_warehouse"),
+	"G1A": ("source_warehouse", "target_warehouse"),
+	"H1": ("source_warehouse", "target_warehouse"),
+	"H3": ("source_warehouse", "target_warehouse"),
+}
+# Target document per type, and the fields the API itself sets on it.
+STOCK_ENTRY = {
+	"doctype": "Stock Entry",
+	"row_doctype": "Stock Entry Detail",
+	"managed": (
+		"stock_entry_type", "purpose", "company", "posting_date", "posting_time", "set_posting_time",
+		"custom_supplier", "custom_viewed_by_warehouse",
+	),
+	"row_managed": ("item_code", "qty", "basic_rate", "s_warehouse", "t_warehouse", "transfer_qty"),
+}
+PURCHASE_RECEIPT = {
+	"doctype": "Purchase Receipt",
+	"row_doctype": "Purchase Receipt Item",
+	"managed": (
+		"supplier", "company", "posting_date", "posting_time", "set_posting_time",
+		"custom_request_date", "set_warehouse",
+	),
+	"row_managed": (
+		"item_code", "received_qty", "qty", "warehouse", "purchase_order", "purchase_order_item",
+	),
+}
+
+
+def target_for_type(transaction_type):
+	if transaction_type not in TRANSACTION_TYPES:
+		return None
+	return PURCHASE_RECEIPT if transaction_type == "G1G" else STOCK_ENTRY
+
+
+def _raw_payload(doc):
+	try:
+		raw = json.loads(doc.raw_payload or "{}")
+	except ValueError:
+		return {}
+	return raw if isinstance(raw, dict) else {}
+
+
+def _raw_items(raw):
+	items = raw.get("items")
+	if isinstance(items, dict):
+		items = [items]
+	if not isinstance(items, list):
+		return []
+	return [i for i in items if isinstance(i, dict)]  # same filter as api._save_transaction
+
+
+def extra_tag_values(doc, reasons=None, warnings=None):
+	"""Validated extra tags of the received payload for the document this
+	transaction creates: (header_values, [row_values per item row])."""
+	reasons = [] if reasons is None else reasons
+	warnings = [] if warnings is None else warnings
+	target = target_for_type(doc.transaction_type)
+	raw = _raw_payload(doc)
+	if not target or not raw:
+		return {}, []
+	header = tag_rules.extra_values(
+		raw, HEADER_TAGS, target["doctype"], reasons, warnings, managed=target["managed"]
+	)
+	rows = [
+		tag_rules.extra_values(
+			item, ROW_TAGS, target["row_doctype"], reasons, warnings,
+			managed=target["row_managed"], prefix=_("Item row {0}: ").format(idx),
+		)
+		for idx, item in enumerate(_raw_items(raw), start=1)
+	]
+	return header, rows
 
 
 def validate_transaction_type(transaction_type):
@@ -157,84 +252,92 @@ def _reject(doc, reasons):
 	doc.rejection_reason = " | ".join(reasons)
 
 
+def _tag_value(doc, tag):
+	value = doc.get(TAG_FIELDS[tag])
+	return None if tag_rules.is_empty(value) else value
+
+
 def run_validation(doc):
 	reasons = []
+	warnings = []
 
-	type_error = validate_transaction_type(doc.transaction_type)
-	if type_error:
-		_reject(doc, [type_error])
-		return
+	# 1. every missing mandatory tag, reported together
+	required = ["transaction_type", "voucher_id", "posting_datetime", *TYPE_REQUIRED.get(doc.transaction_type, ())]
+	missing = [tag for tag in required if _tag_value(doc, tag) is None]
+	if not doc.items:
+		missing.append("items")
+	if missing:
+		reasons.append(_("Missing mandatory tags: {0}").format(", ".join(missing)))
 
-	voucher_error = validate_voucher_id(doc.voucher_id, doc)
-	if voucher_error:
-		reasons.append(voucher_error)
+	if doc.transaction_type:
+		type_error = validate_transaction_type(doc.transaction_type)
+		if type_error:
+			reasons.append(type_error)
 
-	posting_dt, dt_error = parse_posting_datetime(doc.posting_datetime_raw)
-	if dt_error:
-		reasons.append(dt_error)
-	else:
-		doc.posting_date = posting_dt.date()
-		doc.posting_time = posting_dt.time()
+	if doc.voucher_id:
+		voucher_error = validate_voucher_id(doc.voucher_id, doc)
+		if voucher_error:
+			reasons.append(voucher_error)
+
+	if doc.posting_datetime_raw:
+		posting_dt, dt_error = parse_posting_datetime(doc.posting_datetime_raw)
+		if dt_error:
+			reasons.append(dt_error)
+		else:
+			doc.posting_date = posting_dt.date()
+			doc.posting_time = posting_dt.time()
+
+	def resolve_warehouse(tag, role_type):
+		code = _tag_value(doc, tag)
+		if code is None:
+			return None
+		warehouse, error = validate_warehouse_role(code, role_type, _(tag))
+		if error:
+			reasons.append(error)
+		return warehouse
+
+	def resolve_supplier():
+		if _tag_value(doc, "supplier") is None:
+			return
+		supplier, error = validate_supplier(doc.supplier_raw)
+		if error:
+			reasons.append(error)
+		elif supplier:
+			doc.supplier = supplier
 
 	if doc.transaction_type == "G1G":
 		if doc.source_warehouse_no:
 			reasons.append(_("source_warehouse must not be provided for transaction type G1G"))
-
-		target_warehouse, error = validate_warehouse_role(doc.target_warehouse_no, None, _("target_warehouse"))
-		if error:
-			reasons.append(error)
-		elif target_warehouse:
+		target_warehouse = resolve_warehouse("target_warehouse", None)
+		if target_warehouse:
 			doc.target_warehouse = target_warehouse.name
-
-		supplier, error = validate_supplier(doc.supplier_raw)
-		if error:
-			reasons.append(error)
-		elif supplier:
-			doc.supplier = supplier
+		resolve_supplier()
 	elif doc.transaction_type == "S1":
-		source_warehouse, error = validate_warehouse_role(doc.source_warehouse_no, None, _("source_warehouse"))
-		if error:
-			reasons.append(error)
-		elif source_warehouse:
+		source_warehouse = resolve_warehouse("source_warehouse", None)
+		if source_warehouse:
 			doc.source_warehouse = source_warehouse.name
-
 		# Optional: a Material Issue has no target. When sent it must still be
 		# a real warehouse, but it is only recorded here, never on the Stock Entry.
-		if doc.target_warehouse_no:
-			target_warehouse, error = validate_warehouse_role(doc.target_warehouse_no, None, _("target_warehouse"))
-			if error:
-				reasons.append(error)
-			elif target_warehouse:
-				doc.target_warehouse = target_warehouse.name
-
-		supplier, error = validate_supplier(doc.supplier_raw)
-		if error:
-			reasons.append(error)
-		elif supplier:
-			doc.supplier = supplier
+		target_warehouse = resolve_warehouse("target_warehouse", None)
+		if target_warehouse:
+			doc.target_warehouse = target_warehouse.name
+		resolve_supplier()
 	else:
 		rule = WAREHOUSE_RULES.get(doc.transaction_type)
 		if rule:
-			source_warehouse, error = validate_warehouse_role(
-				doc.source_warehouse_no, rule["source_type"], _("source_warehouse")
-			)
-			if error:
-				reasons.append(error)
-			elif source_warehouse:
+			source_warehouse = resolve_warehouse("source_warehouse", rule["source_type"])
+			if source_warehouse:
 				doc.source_warehouse = source_warehouse.name
-
-			target_warehouse, error = validate_warehouse_role(
-				doc.target_warehouse_no, rule["target_type"], _("target_warehouse")
-			)
-			if error:
-				reasons.append(error)
-			elif target_warehouse:
+			target_warehouse = resolve_warehouse("target_warehouse", rule["target_type"])
+			if target_warehouse:
 				doc.target_warehouse = target_warehouse.name
 
-	if not doc.items:
-		reasons.append(_("At least one item is required"))
-
 	for idx, row in enumerate(doc.items, start=1):
+		row_missing = [tag for tag in ROW_REQUIRED if tag_rules.is_empty(row.get(tag))]
+		if row_missing:
+			row.validation_error = _("Missing mandatory tags: {0}").format(", ".join(row_missing))
+			reasons.append(_("Item row {0}: {1}").format(idx, row.validation_error))
+			continue
 		row_error = validate_item_row(row.item_code, row.qty, row.rate, row.amount)
 		if row_error:
 			row.validation_error = row_error
@@ -249,6 +352,12 @@ def run_validation(doc):
 			if party_error:
 				row.validation_error = party_error
 				reasons.append(_("Item row {0}: {1}").format(idx, party_error))
+		else:
+			row.validation_error = None
+
+	# 2. extra tags: fields of the Stock Entry / Purchase Receipt to create
+	extra_tag_values(doc, reasons, warnings)
+	doc.warnings = "\n".join(warnings) or None
 
 	if reasons:
 		_reject(doc, reasons)

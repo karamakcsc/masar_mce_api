@@ -31,6 +31,7 @@
   "section_break_processing",
   "validation_status",
   "rejection_reason",
+  "warnings",
   "column_break_created_doc",
   "created_document_type",
   "created_document_name",
@@ -196,6 +197,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "warnings",
+   "fieldtype": "Small Text",
+   "label": "Warnings",
+   "read_only": 1,
+   "description": "Tags received but ignored (unknown, read-only or set by the API)."
+  },
+  {
    "fieldname": "column_break_created_doc",
    "fieldtype": "Column Break"
   },
@@ -260,7 +268,7 @@
  "idx": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-09-21 13:50:40.687287",
+ "modified": "2026-11-22 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Masar MCE API",
  "name": "MCE Inventory Transaction",

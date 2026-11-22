@@ -58,6 +58,13 @@ def resolve_uom(ctx, value):
 	return _resolve_simple(ctx, "UOM", value, "item_stock_uom_action", _("Stock UOM"), create)
 
 
+def resolve_brand(ctx, value):
+	def create():
+		return _insert(frappe.get_doc({"doctype": "Brand", "brand": value}), "Brand")
+
+	return _resolve_simple(ctx, "Brand", value, "item_brand_action", _("Brand"), create)
+
+
 def barcode_owner(barcode):
 	key = ("barcode", barcode)
 	store = cache()
