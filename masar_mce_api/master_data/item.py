@@ -27,6 +27,7 @@ from masar_mce_api.master_data.common import (
 	cache,
 	cached_exists,
 	clean,
+	get_settings,
 	parse_rate,
 	remember,
 )
@@ -47,9 +48,11 @@ KNOWN_TAGS = frozenset(
 	)
 )
 # Required on create on top of the Item DocType's own mandatory fields.
-CREATE_REQUIRED = ("item_code", "item_name", "is_stock_item", "item_group", "stock_uom")
+# item_name is optional: masar_mce builds the short name (item_name) from
+# brand / flavor / free text / weight / UOM; the sent name is only the fallback.
+CREATE_REQUIRED = ("item_code", "is_stock_item", "item_group", "stock_uom")
 # May be left out on update, but never sent empty.
-NOT_EMPTY_ON_UPDATE = ("item_name", "is_stock_item", "item_group", "stock_uom")
+NOT_EMPTY_ON_UPDATE = ("is_stock_item", "item_group", "stock_uom")
 
 
 def _parse_check(raw, label, reasons):
@@ -87,6 +90,21 @@ def _check_barcode(ctx, barcode, item_name=None):
 	if owner and owner != item_name:
 		ctx.reject(_("Barcode {0} already belongs to Item {1}").format(barcode, owner))
 	return owner
+
+
+def _save(item):
+	"""Insert / save the Item. With API Settings > Insert POS Item for API
+	Items = Ignore, masar_mce_api's Item on_update push is skipped for this
+	save only."""
+	skip = (get_settings().item_pos_sync_action or "Send") == "Ignore"
+	frappe.flags.mce_api_skip_pos_item = skip
+	try:
+		if item.is_new():
+			item.insert(ignore_permissions=True)
+		else:
+			item.save(ignore_permissions=True)
+	finally:
+		frappe.flags.mce_api_skip_pos_item = False
 
 
 def _extras(raw, ctx, is_update):
@@ -159,7 +177,7 @@ def _create(item_code, raw, ctx):
 		item.append("supplier_items", {"supplier": ctx.value(supplier)})
 	for tax_category, template in taxes:
 		item.append("taxes", {"item_tax_template": ctx.value(template), "tax_category": tax_category})
-	item.insert(ignore_permissions=True)
+	_save(item)
 
 	remember("Item", item.name)
 	if barcode:
@@ -231,7 +249,7 @@ def _update(name, raw, ctx):
 		else:
 			item.append("taxes", {"item_tax_template": template, "tax_category": tax_category})
 
-	item.save(ignore_permissions=True)
+	_save(item)
 	ctx.status = "Updated"
 	if add_barcode:
 		cache()[("barcode", barcode)] = item.name

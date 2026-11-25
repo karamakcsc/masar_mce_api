@@ -25,6 +25,7 @@
   "section_break_item_api",
   "item_api_enabled",
   "item_exist_action",
+  "item_pos_sync_action",
   "item_group_action",
   "item_stock_uom_action",
   "item_barcode_action",
@@ -60,6 +61,7 @@
   "default_territory_days",
   "section_break_agreement_api",
   "agreement_api_enabled",
+  "agreement_exist_action",
   "agreement_type_action",
   "agreement_other_terms_action",
   "agreement_penalties_action",
@@ -198,6 +200,14 @@
    "options": "Stop\nUpdate",
    "default": "Stop",
    "description": "When the received item_code already exists: Stop rejects the record; Update changes only the tags sent."
+  },
+  {
+   "fieldname": "item_pos_sync_action",
+   "fieldtype": "Select",
+   "label": "Insert POS Item for API Items",
+   "options": "Send\nIgnore",
+   "default": "Send",
+   "description": "Items created or updated by the Item API: Send calls the Insert POS Item API as a normal Item save does; Ignore skips it for that save only."
   },
   {
    "fieldname": "item_group_action",
@@ -435,6 +445,14 @@
    "default": "0"
   },
   {
+   "fieldname": "agreement_exist_action",
+   "fieldtype": "Select",
+   "label": "Exist Agreement",
+   "options": "Stop\nUpdate",
+   "default": "Stop",
+   "description": "When the received order_no already exists: Stop rejects the record; Update changes only the tags sent, and only while the agreement is in the Draft workflow state."
+  },
+  {
    "fieldname": "agreement_type_action",
    "fieldtype": "Select",
    "label": "Missing Supplier Agreement Type",
@@ -490,7 +508,7 @@
  "idx": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-22 12:00:00.000000",
+ "modified": "2026-11-25 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Masar MCE API",
  "name": "API Settings",

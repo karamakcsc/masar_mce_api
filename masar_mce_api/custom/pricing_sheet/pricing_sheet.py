@@ -7,7 +7,13 @@ def on_submit(self , method):
     create_pos_item(self)
     
 def create_pos_item(self):
+    if not self.blanket_order:
+        return
     sa_doc = get_doc("Blanket Order", self.blanket_order)
+    if sa_doc.get("custom_created_by_api"):
+        # Supplier Agreements received from the MCE API are never sent back
+        # to the POS (they came from it).
+        return
     if sa_doc.docstatus == 1 and sa_doc.custom_status == "Active":
         items_local_zone = []
         items_free_zone = []

@@ -12,6 +12,16 @@ custom_selling_price_after_tax, custom_suggest_accounting_price,
 custom_inspection_is_required, custom_quality_inspection_quantity,
 terms_and_conditions.
 
+An existing order_no follows API Settings > Exist Agreement:
+	Stop   - rejected ("Supplier Agreement already exists").
+	Update - allowed only while the agreement is in the Draft workflow state.
+	         Only the tags sent are changed; items are merged by item_code
+	         (a sent row replaces that item's qty and prices, a new item_code
+	         is added, rows not sent are kept).
+
+Agreements created or updated here are flagged custom_created_by_api, so
+their Pricing Sheet is never sent to the POS (masar_mce_api pricing_sheet).
+
 The agreement is inserted as Draft (workflow initial state) and never
 submitted here: submission belongs to masar_mce's dual-entry pricing
 verification / approval workflow.
@@ -33,6 +43,7 @@ from frappe.utils import cint, flt, getdate
 from masar_mce_api import pricing, tag_rules
 from masar_mce_api.master_data.common import (
 	CREATE,
+	UPDATE,
 	Rejected,
 	action,
 	cache,
@@ -265,14 +276,6 @@ def _check_penalties(ctx, raw):
 		ctx.reject(_("Penalties were received but the API cannot create penalties (Received Penalties = Stop)"))
 
 
-def _check_duplicate(ctx, order_no):
-	existing = frappe.db.get_value(
-		"Blanket Order", {"order_no": order_no, "docstatus": ["<", 2]}, "name"
-	)
-	if existing:
-		raise Rejected(_("Supplier Agreement already exists for order_no {0}: {1}").format(order_no, existing))
-
-
 # ---------------------------------------------------------------------------
 # items + pricing
 # ---------------------------------------------------------------------------
@@ -428,12 +431,91 @@ def _warning_html(differences):
 # entry point
 # ---------------------------------------------------------------------------
 
+DRAFT_STATE = "Draft"
+# Tags that may be left out on update but never sent empty.
+NOT_EMPTY_ON_UPDATE = (
+	"supplier", "custom_supplier_agreement_type", "custom_pricing_type", "from_date", "to_date", "items",
+)
+
+
+def _existing_agreement(order_no):
+	rows = frappe.get_all(
+		"Blanket Order",
+		filters={"order_no": order_no, "docstatus": ["<", 2]},
+		fields=["name", "docstatus", "workflow_state"],
+		order_by="creation desc",
+		limit=1,
+	)
+	return rows[0] if rows else None
+
+
+def _check_pricing_differences(ctx, differences):
+	if not differences:
+		return
+	ctx.extra["pricing_differences"] = differences
+	difference_action = get_settings().agreement_price_difference_action or "Stop"
+	if difference_action not in (WARN, IGNORE):
+		ctx.reject("Pricing calculation mismatch:\n" + "\n".join(_format_differences(differences)))
+	else:
+		ctx.warnings.append(
+			_("Pricing differences ({0}) - system calculation used:").format(difference_action)
+			+ "\n"
+			+ "\n".join(_format_differences(differences))
+		)
+
+
+def _terms_with_warning(terms, differences):
+	if differences and get_settings().agreement_price_difference_action == WARN:
+		# Received terms are kept as sent; the warning is appended below them.
+		terms = (terms + "<br><br>" if terms else "") + _warning_html(differences)
+	return terms
+
+
+def _set_other_terms(bo, other_terms, ctx):
+	"""Rows are matched by tcs_terms: a sent row replaces that row's text,
+	a new tcs_terms is added, rows not sent are kept."""
+	existing = {row.tcs_terms: row for row in bo.get("custom_other_terms") or []}
+	for term in other_terms:
+		tcs_terms = ctx.value(term["tcs_terms"])
+		row = existing.get(tcs_terms)
+		if row:
+			if term["terms"] is not None:
+				row.terms = term["terms"]
+		else:
+			bo.append("custom_other_terms", {"tcs_terms": tcs_terms, "terms": term["terms"]})
+	# A row sent without text gets the master's text, as the form does.
+	for row in bo.get("custom_other_terms") or []:
+		if row.terms is None:
+			row.terms = frappe.db.get_value("Terms and Conditions", row.tcs_terms, "terms")
+
+
 def process(raw, ctx):
 	order_no = clean(raw.get("order_no"))
 	if not order_no:
 		ctx.extra["missing_tags"] = ["order_no"]
 		raise Rejected(_("Missing mandatory tags: {0}").format("order_no"))
-	_check_duplicate(ctx, order_no)
+
+	existing = _existing_agreement(order_no)
+	if existing:
+		if action("agreement_exist_action") != UPDATE:
+			raise Rejected(
+				_("Supplier Agreement already exists for order_no {0}: {1}").format(order_no, existing.name)
+			)
+		if existing.docstatus == 1:
+			raise Rejected(
+				_("Supplier Agreement {0} is submitted and cannot be updated by the API").format(existing.name)
+			)
+		if (existing.workflow_state or DRAFT_STATE) != DRAFT_STATE:
+			raise Rejected(
+				_("Supplier Agreement {0} is in workflow state {1}; the API can update it only in {2}").format(
+					existing.name, existing.workflow_state, DRAFT_STATE
+				)
+			)
+		return _update(existing.name, raw, ctx)
+	return _create(order_no, raw, ctx)
+
+
+def _create(order_no, raw, ctx):
 	tag_rules.check_required(ctx, raw, HEADER_REQUIRED, "Blanket Order", api_fills=HEADER_API_FILLS)
 
 	supplier = _resolve_supplier(ctx, clean(raw.get("supplier")))
@@ -458,23 +540,14 @@ def process(raw, ctx):
 	differences = []
 	if pricing_type and rows:
 		differences = _calculate(ctx, pricing_type, rows)
-	if differences:
-		ctx.extra["pricing_differences"] = differences
-		difference_action = get_settings().agreement_price_difference_action or "Stop"
-		if difference_action not in (WARN, IGNORE):
-			ctx.reject("Pricing calculation mismatch:\n" + "\n".join(_format_differences(differences)))
-		else:
-			ctx.warnings.append(
-				_("Pricing differences ({0}) - system calculation used:").format(difference_action)
-				+ "\n"
-				+ "\n".join(_format_differences(differences))
-			)
+	_check_pricing_differences(ctx, differences)
 
 	ctx.apply_plans()  # raises Rejected with every reason collected above
 
 	bo = frappe.new_doc("Blanket Order")
 	bo.update(extras)
 	bo.blanket_order_type = "Purchasing"
+	bo.custom_created_by_api = 1
 	bo.supplier = supplier
 	bo.custom_title = clean(raw.get("custom_title")) or f"اتفاقية: {supplier}"  # same default as the form
 	bo.custom_pricing_type = pricing_type
@@ -489,23 +562,99 @@ def process(raw, ctx):
 		if raw.get(field) not in (None, ""):
 			bo.set(field, cast(raw.get(field)))
 
-	terms = raw.get("terms") if isinstance(raw.get("terms"), str) else ""
-	if differences and get_settings().agreement_price_difference_action == WARN:
-		# Received terms are kept as sent; the warning is appended below them.
-		terms = (terms + "<br><br>" if terms else "") + _warning_html(differences)
+	terms = _terms_with_warning(raw.get("terms") if isinstance(raw.get("terms"), str) else "", differences)
 	if terms:
 		bo.terms = terms
 
-	for term in other_terms:
-		bo.append("custom_other_terms", {"tcs_terms": ctx.value(term["tcs_terms"]), "terms": term["terms"]})
-	if other_terms:
-		# A row sent without text gets the master's text, as the form does.
-		for row in bo.custom_other_terms:
-			if row.terms is None:
-				row.terms = frappe.db.get_value("Terms and Conditions", row.tcs_terms, "terms")
+	_set_other_terms(bo, other_terms, ctx)
 
 	for r in rows:
 		bo.append("items", {"item_code": r.item_code, "qty": r.qty, **r.calculated, **r.extra})
 
 	bo.insert(ignore_permissions=True)
+	return bo
+
+
+def _update(name, raw, ctx):
+	"""Partial update of a Draft agreement: only the tags sent are applied."""
+	tag_rules.check_not_emptied(ctx, raw, NOT_EMPTY_ON_UPDATE)
+	bo = frappe.get_doc("Blanket Order", name)
+	changes = {}
+
+	if clean(raw.get("supplier")):
+		changes["supplier"] = _resolve_supplier(ctx, clean(raw.get("supplier")))
+	agreement_type = None
+	if clean(raw.get("custom_supplier_agreement_type")):
+		agreement_type = _resolve_agreement_type(ctx, clean(raw.get("custom_supplier_agreement_type")))
+	pricing_type = bo.custom_pricing_type
+	if clean(raw.get("custom_pricing_type")):
+		pricing_type = _resolve_pricing_type(ctx, clean(raw.get("custom_pricing_type")))
+		changes["custom_pricing_type"] = pricing_type
+	if clean(raw.get("company")):
+		changes["company"] = _resolve_company(ctx, clean(raw.get("company")))
+	for field in ("from_date", "to_date", "order_date"):
+		if clean(raw.get(field)):
+			changes[field] = _parse_date(raw.get(field), field, ctx)
+	from_date = changes.get("from_date") or bo.from_date
+	to_date = changes.get("to_date") or bo.to_date
+	if from_date and to_date and getdate(from_date) > getdate(to_date):
+		ctx.reject(_("from_date {0} is after to_date {1}").format(from_date, to_date))
+	if clean(raw.get("custom_title")):
+		changes["custom_title"] = clean(raw.get("custom_title"))
+	for field, cast in AGREEMENT_OPTIONAL.items():
+		if raw.get(field) not in (None, ""):
+			changes[field] = cast(raw.get(field))
+
+	other_terms = []
+	if "custom_other_terms" in raw:
+		other_terms = _resolve_other_terms(ctx, raw.get("custom_other_terms"))
+	_check_penalties(ctx, raw.get("custom_penalties"))
+
+	extras = tag_rules.extra_values(
+		raw, HEADER_TAGS, "Blanket Order", ctx.reasons, ctx.warnings, managed=HEADER_MANAGED, is_update=True
+	)
+
+	rows = _parse_items(ctx, raw.get("items")) if "items" in raw else []
+	rows = _filter_missing_items(ctx, rows) if rows else rows
+	sent_codes = {r.item_code for r in rows}
+	if pricing_type != bo.custom_pricing_type:
+		not_sent = [row.item_code for row in bo.items if row.item_code not in sent_codes]
+		if not_sent:
+			ctx.reject(
+				_("custom_pricing_type can be changed only when every agreement item is sent again (missing: {0})").format(
+					", ".join(not_sent)
+				)
+			)
+
+	differences = []
+	if pricing_type and rows:
+		differences = _calculate(ctx, pricing_type, rows)
+	_check_pricing_differences(ctx, differences)
+
+	ctx.apply_plans()  # raises Rejected with every reason collected above
+
+	bo.update(extras)
+	bo.update(changes)
+	bo.custom_created_by_api = 1
+	if agreement_type:
+		bo.custom_supplier_agreement_type = ctx.value(agreement_type)
+
+	terms = raw.get("terms") if isinstance(raw.get("terms"), str) else None
+	if terms is not None or (differences and get_settings().agreement_price_difference_action == WARN):
+		bo.terms = _terms_with_warning(terms if terms is not None else (bo.terms or ""), differences)
+
+	if other_terms:
+		_set_other_terms(bo, other_terms, ctx)
+
+	existing_rows = {row.item_code: row for row in bo.items}
+	for r in rows:
+		values = {"qty": r.qty, **r.calculated, **r.extra}
+		row = existing_rows.get(r.item_code)
+		if row:
+			row.update(values)
+		else:
+			bo.append("items", {"item_code": r.item_code, **values})
+
+	bo.save(ignore_permissions=True)
+	ctx.status = "Updated"
 	return bo

@@ -188,6 +188,7 @@ def get_active_supplier_agreement(item_code):
                 WHERE tboi.item_code = %s
                   AND tbo.docstatus = 1
                   AND tbo.custom_status = 'Active'
+                  AND IFNULL(tboi.custom_deactivate, 0) = 0
                 GROUP BY tbo.name
                 """,
                 (item_code,),

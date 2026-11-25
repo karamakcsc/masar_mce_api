@@ -5,6 +5,9 @@ from masar_mce_api.api import insert_pos_item
 def on_update(self, method):
     if self.is_fixed_asset == 1:
         return
+    if frappe.flags.get("mce_api_skip_pos_item"):
+        # Saved by the MCE Item API with Insert POS Item for API Items = Ignore
+        return
     update_pos_item(self)
 
 
@@ -20,6 +23,7 @@ def update_pos_item(self):
             WHERE tboi.item_code = %s
               AND tbo.docstatus = 1
               AND tbo.custom_status = 'Active'
+              AND IFNULL(tboi.custom_deactivate, 0) = 0
             GROUP BY tbo.name
         """, (self.name,), as_dict=True)
 
