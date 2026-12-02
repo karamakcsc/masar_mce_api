@@ -16,6 +16,8 @@ import frappe
 from frappe import _
 from frappe.model import default_fields, no_value_fields, table_fields
 
+from masar_mce_api.master_data import masters
+
 # Never settable from a payload, whatever the DocType.
 PROTECTED_FIELDS = frozenset(
 	(*default_fields, "naming_series", "amended_from", "workflow_state", "status", "parent", "parentfield", "parenttype")
@@ -143,7 +145,8 @@ def parse_value(df, value):
 		return parsed.time(), None
 
 	if ftype == "Link":
-		name = frappe.db.exists(df.options, text) if df.options else text
+		# ID first, then the MCE code for the coded masters (UOM, Country, ...)
+		name = masters.find(df.options, text) if df.options else text
 		if not name:
 			return None, _("{0} does not exist: {1}").format(_(df.options), text)
 		return name, None

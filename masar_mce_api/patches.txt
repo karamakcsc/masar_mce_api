@@ -4,3 +4,4 @@
 
 [post_model_sync]
 # Patches added in this section will be executed after doctypes are migrated
+masar_mce_api.patches.v1_0.api_settings_base_url

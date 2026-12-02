@@ -4,7 +4,7 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "links": [],
- "modified": "2026-11-22 12:00:00.000000",
+ "modified": "2026-11-29 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Masar MCE API",
  "owner": "Administrator",
@@ -50,7 +50,7 @@
    "fieldname": "record_type",
    "fieldtype": "Select",
    "label": "Record Type",
-   "options": "Item\nSupplier\nSupplier Agreement",
+   "options": "Item\nSupplier\nSupplier Agreement\nItem Group\nBrand\nFlavor\nUOM\nCountry",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "read_only": 1

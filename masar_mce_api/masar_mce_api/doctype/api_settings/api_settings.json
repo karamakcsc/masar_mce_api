@@ -12,6 +12,12 @@
   "timeout",
   "section_break_headers",
   "headers",
+  "section_break_sender_apis",
+  "send_update_price_enabled",
+  "send_item_enabled",
+  "column_break_sender_apis",
+  "send_supplier_enabled",
+  "send_agreement_enabled",
   "section_break_notes",
   "description",
   "tab_receivable",
@@ -22,18 +28,27 @@
   "section_break_receivable_notes",
   "receivable_description",
   "tab_master_data",
+  "section_break_master_lock",
+  "disable_master_data_lock",
+  "master_data_editor_role",
+  "section_break_simple_masters",
+  "item_group_api_enabled",
+  "brand_api_enabled",
+  "flavor_api_enabled",
+  "column_break_simple_masters",
+  "uom_api_enabled",
+  "country_api_enabled",
   "section_break_item_api",
   "item_api_enabled",
   "item_exist_action",
-  "item_pos_sync_action",
   "item_group_action",
   "item_stock_uom_action",
-  "item_barcode_action",
   "column_break_item_api",
   "item_supplier_action",
   "item_local_zone_tax_action",
   "item_free_zone_tax_action",
   "item_brand_action",
+  "item_flavor_action",
   "section_break_item_defaults",
   "default_parent_item_group",
   "minimal_supplier_group",
@@ -80,14 +95,15 @@
    "default": "1",
    "fieldname": "enabled",
    "fieldtype": "Check",
-   "label": "Enabled"
+   "label": "Sender Enabled",
+   "description": "Master switch for every outgoing API to MCE."
   },
   {
-   "description": "Eg. http://192.168.70.70:85/api/agreement/insert",
+   "description": "Base address only, e.g. http://192.168.70.70:85 . Each API adds its own path: /api/agreement/insert, /api/erp-inbound/items, /api/erp-inbound/companies, /api/erp-inbound/agreements.",
    "fieldname": "url",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "URL",
+   "label": "Base URL",
    "reqd": 1
   },
   {
@@ -101,11 +117,12 @@
    "in_list_view": 1,
    "label": "Request Method",
    "options": "GET\nPOST\nPUT",
-   "reqd": 1
+   "reqd": 1,
+   "description": "Common to all outgoing APIs."
   },
   {
    "default": "30",
-   "description": "The number of seconds to wait for a response before the request fails",
+   "description": "Common to all outgoing APIs.",
    "fieldname": "timeout",
    "fieldtype": "Int",
    "in_list_view": 1,
@@ -119,11 +136,49 @@
   },
   {
    "default": "{\n    \"Content-Type\": \"application/json\"\n}",
-   "description": "HTTP headers to send with the request, as a JSON object",
+   "description": "JSON, common to all outgoing APIs (credentials are masked in MCE API Log).",
    "fieldname": "headers",
    "fieldtype": "Code",
    "label": "Headers (JSON)",
    "options": "JSON"
+  },
+  {
+   "fieldname": "section_break_sender_apis",
+   "fieldtype": "Section Break",
+   "label": "Outgoing APIs",
+   "description": "Failed sends never block the save: they are logged in MCE API Log and the document is flagged until the next successful send. Records received from MCE through the receiving APIs are never sent back."
+  },
+  {
+   "fieldname": "send_update_price_enabled",
+   "fieldtype": "Check",
+   "label": "Update Price (Insert POS) Enabled",
+   "default": "1",
+   "description": "POST /api/agreement/insert when a manually created Pricing Sheet is submitted."
+  },
+  {
+   "fieldname": "send_item_enabled",
+   "fieldtype": "Check",
+   "label": "Item API Enabled",
+   "default": "0",
+   "description": "POST /api/erp-inbound/items on every Item save and rename."
+  },
+  {
+   "fieldname": "column_break_sender_apis",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "send_supplier_enabled",
+   "fieldtype": "Check",
+   "label": "Supplier (Company) API Enabled",
+   "default": "0",
+   "description": "POST /api/erp-inbound/companies on every Supplier save and rename."
+  },
+  {
+   "fieldname": "send_agreement_enabled",
+   "fieldtype": "Check",
+   "label": "Supplier Agreement API Enabled",
+   "default": "0",
+   "description": "POST /api/erp-inbound/agreements when a Supplier Agreement is submitted and on every update after submit."
   },
   {
    "fieldname": "section_break_notes",
@@ -182,6 +237,66 @@
    "label": "Master Data (Incoming)"
   },
   {
+   "fieldname": "section_break_master_lock",
+   "fieldtype": "Section Break",
+   "label": "Master Data Lock"
+  },
+  {
+   "fieldname": "disable_master_data_lock",
+   "fieldtype": "Check",
+   "label": "Disable Master Data Lock",
+   "default": "0",
+   "description": "Checked: the lock is off and Item Group, Brand, Flavor, UOM and Country work as standard ERPNext. Unchecked: they can be created, changed or renamed only through the MCE API and by the Master Data Editor Role below."
+  },
+  {
+   "fieldname": "master_data_editor_role",
+   "fieldtype": "Link",
+   "options": "Role",
+   "label": "Master Data Editor Role",
+   "description": "Item Group, Brand, Flavor, UOM and Country can be created, changed or renamed only through the MCE API. Users with this role (and Administrator) are the exception and can also edit them in ERPNext. Deleting is always allowed (subject to normal permissions).",
+   "depends_on": "eval:!doc.disable_master_data_lock"
+  },
+  {
+   "fieldname": "section_break_simple_masters",
+   "fieldtype": "Section Break",
+   "label": "Item Group / Brand / Flavor / UOM / Country APIs",
+   "description": "Each record is created or updated by its code (the primary key). The ID is \"code - name\" (Country: name)."
+  },
+  {
+   "fieldname": "item_group_api_enabled",
+   "fieldtype": "Check",
+   "label": "Item Group API Enabled",
+   "default": "0"
+  },
+  {
+   "fieldname": "brand_api_enabled",
+   "fieldtype": "Check",
+   "label": "Brand API Enabled",
+   "default": "0"
+  },
+  {
+   "fieldname": "flavor_api_enabled",
+   "fieldtype": "Check",
+   "label": "Flavor API Enabled",
+   "default": "0"
+  },
+  {
+   "fieldname": "column_break_simple_masters",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "uom_api_enabled",
+   "fieldtype": "Check",
+   "label": "UOM API Enabled",
+   "default": "0"
+  },
+  {
+   "fieldname": "country_api_enabled",
+   "fieldtype": "Check",
+   "label": "Country API Enabled",
+   "default": "0"
+  },
+  {
    "fieldname": "section_break_item_api",
    "fieldtype": "Section Break",
    "label": "Item API",
@@ -202,14 +317,6 @@
    "description": "When the received item_code already exists: Stop rejects the record; Update changes only the tags sent."
   },
   {
-   "fieldname": "item_pos_sync_action",
-   "fieldtype": "Select",
-   "label": "Insert POS Item for API Items",
-   "options": "Send\nIgnore",
-   "default": "Send",
-   "description": "Items created or updated by the Item API: Send calls the Insert POS Item API as a normal Item save does; Ignore skips it for that save only."
-  },
-  {
    "fieldname": "item_group_action",
    "fieldtype": "Select",
    "label": "Missing Item Group",
@@ -224,14 +331,6 @@
    "options": "Stop\nCreate",
    "default": "Stop",
    "description": ""
-  },
-  {
-   "fieldname": "item_barcode_action",
-   "fieldtype": "Select",
-   "label": "Missing Barcode",
-   "options": "Stop\nCreate",
-   "default": "Stop",
-   "description": "Stop = barcode is required in the payload. Create = an Item without a barcode is accepted. A barcode already used by another Item is always rejected."
   },
   {
    "fieldname": "column_break_item_api",
@@ -267,6 +366,14 @@
    "label": "Missing Brand",
    "options": "Stop\nCreate",
    "default": "Stop"
+  },
+  {
+   "fieldname": "item_flavor_action",
+   "fieldtype": "Select",
+   "label": "Missing Flavor",
+   "options": "Stop\nCreate",
+   "default": "Stop",
+   "description": "custom_flavor not found by ID or by Flavor Code: Create makes a Flavor with that value as code and name; Stop rejects the record."
   },
   {
    "fieldname": "section_break_item_defaults",
@@ -508,7 +615,7 @@
  "idx": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-25 12:00:00.000000",
+ "modified": "2026-12-02 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Masar MCE API",
  "name": "API Settings",

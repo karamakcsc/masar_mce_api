@@ -10,12 +10,26 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from masar_mce_api.master_data import masters
 from masar_mce_api.master_data.common import CREATE, action, cache, cached_exists, get_settings, remember
 from masar_mce_api.utils import _lookup_cache, resolve_supplier_by_code
 
 
+def cached_find(doctype, value):
+	"""ID first, then MCE code (masters.find). Only hits are cached, so a
+	master created by an earlier record of the same request is found."""
+	key = ("find", doctype, value)
+	store = cache()
+	if not store.get(key):
+		store[key] = masters.find(doctype, value)
+	return store[key]
+
+
 def _resolve_simple(ctx, doctype, value, setting, label, create_fn):
-	existing = cached_exists(doctype, value)
+	"""Existing record by ID or code; else Create (a coded master whose code
+	and name are both the received value, so its ID is "value - value") or
+	Stop."""
+	existing = cached_find(doctype, value)
 	if existing:
 		return existing
 	if action(setting) == CREATE:
@@ -41,6 +55,7 @@ def resolve_item_group(ctx, value):
 				{
 					"doctype": "Item Group",
 					"item_group_name": value,
+					"custom_item_group_code": value,
 					"parent_item_group": get_settings().default_parent_item_group or "All Item Groups",
 					"is_group": 0,
 				}
@@ -53,16 +68,26 @@ def resolve_item_group(ctx, value):
 
 def resolve_uom(ctx, value):
 	def create():
-		return _insert(frappe.get_doc({"doctype": "UOM", "uom_name": value}), "UOM")
+		return _insert(frappe.get_doc({"doctype": "UOM", "uom_name": value, "custom_uom_code": value}), "UOM")
 
 	return _resolve_simple(ctx, "UOM", value, "item_stock_uom_action", _("Stock UOM"), create)
 
 
 def resolve_brand(ctx, value):
 	def create():
-		return _insert(frappe.get_doc({"doctype": "Brand", "brand": value}), "Brand")
+		return _insert(frappe.get_doc({"doctype": "Brand", "brand": value, "custom_brand_code": value}), "Brand")
 
 	return _resolve_simple(ctx, "Brand", value, "item_brand_action", _("Brand"), create)
+
+
+def resolve_flavor(ctx, value):
+	def create():
+		return _insert(
+			frappe.get_doc({"doctype": "Flavor", "flavor_code": value, "flavor_name": value, "enable": 1}),
+			"Flavor",
+		)
+
+	return _resolve_simple(ctx, "Flavor", value, "item_flavor_action", _("Flavor"), create)
 
 
 def barcode_owner(barcode):
@@ -203,7 +228,7 @@ def resolve_tax_template(ctx, tax_category, rate, setting):
 
 def resolve_country(ctx, value):
 	def create():
-		return _insert(frappe.get_doc({"doctype": "Country", "country_name": value}), "Country")
+		return _insert(frappe.get_doc({"doctype": "Country", "country_name": value, "code": value}), "Country")
 
 	return _resolve_simple(ctx, "Country", value, "supplier_country_action", _("Country"), create)
 

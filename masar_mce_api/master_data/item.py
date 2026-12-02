@@ -9,8 +9,9 @@ Payload per record:
 
 An existing item_code follows API Settings > Exist Item:
 	Stop   - rejected ("Item already exists").
-	Update - only the tags sent are changed (partial update): a new barcode
-	         or supplier row is added, existing rows are kept, and a tax rate
+	Update - only the tags sent are changed (partial update): a sent barcode
+	         replaces the Item's single barcode; a new supplier row is
+	         added (existing ones are kept), and a tax rate
 	         replaces the Item's tax row of that Tax Category.
 """
 
@@ -20,14 +21,12 @@ from frappe import _
 from masar_mce_api import tag_rules
 from masar_mce_api.master_data import resolvers
 from masar_mce_api.master_data.common import (
-	CREATE,
 	UPDATE,
 	Rejected,
 	action,
 	cache,
 	cached_exists,
 	clean,
-	get_settings,
 	parse_rate,
 	remember,
 )
@@ -44,7 +43,8 @@ TAX_FIELDS = (
 KNOWN_TAGS = frozenset(
 	(
 		"item_code", "item_name", "description", "is_stock_item", "item_group", "stock_uom",
-		"brand", "barcode", "supplier", "supplier_name", "local_zone_tax_rate", "free_zone_tax_rate",
+		"brand", "custom_flavor", "barcode", "supplier", "supplier_name", "local_zone_tax_rate",
+		"free_zone_tax_rate",
 	)
 )
 # Required on create on top of the Item DocType's own mandatory fields.
@@ -93,18 +93,10 @@ def _check_barcode(ctx, barcode, item_name=None):
 
 
 def _save(item):
-	"""Insert / save the Item. With API Settings > Insert POS Item for API
-	Items = Ignore, masar_mce_api's Item on_update push is skipped for this
-	save only."""
-	skip = (get_settings().item_pos_sync_action or "Send") == "Ignore"
-	frappe.flags.mce_api_skip_pos_item = skip
-	try:
-		if item.is_new():
-			item.insert(ignore_permissions=True)
-		else:
-			item.save(ignore_permissions=True)
-	finally:
-		frappe.flags.mce_api_skip_pos_item = False
+	if item.is_new():
+		item.insert(ignore_permissions=True)
+	else:
+		item.save(ignore_permissions=True)
 
 
 def _extras(raw, ctx, is_update):
@@ -127,8 +119,7 @@ def process(raw, ctx):
 
 def _create(item_code, raw, ctx):
 	required = list(CREATE_REQUIRED)
-	if action("item_barcode_action") != CREATE:
-		required.append("barcode")
+	required.append("barcode")  # one barcode is mandatory on every Item (masar_mce)
 	tag_rules.check_required(ctx, raw, required, "Item")
 
 	item_name = clean(raw.get("item_name"))
@@ -146,6 +137,10 @@ def _create(item_code, raw, ctx):
 	brand = clean(raw.get("brand"))
 	if brand:
 		brand = resolvers.resolve_brand(ctx, brand)
+
+	flavor = clean(raw.get("custom_flavor"))
+	if flavor:
+		flavor = resolvers.resolve_flavor(ctx, flavor)
 
 	barcode = clean(raw.get("barcode"))
 	if barcode:
@@ -169,6 +164,8 @@ def _create(item_code, raw, ctx):
 	item.stock_uom = ctx.value(stock_uom)
 	if brand:
 		item.brand = ctx.value(brand)
+	if flavor:
+		item.custom_flavor = ctx.value(flavor)
 	if description:
 		item.description = description
 	if barcode:
@@ -213,8 +210,19 @@ def _update(name, raw, ctx):
 	elif "brand" in raw:
 		changes["brand"] = None  # sent empty: clear it
 
+	flavor = clean(raw.get("custom_flavor"))
+	if flavor:
+		flavor = resolvers.resolve_flavor(ctx, flavor)
+	elif "custom_flavor" in raw:
+		changes["custom_flavor"] = None
+
 	barcode = clean(raw.get("barcode"))
-	add_barcode = bool(barcode) and not _check_barcode(ctx, barcode, item.name)
+	# An Item has exactly one barcode (masar_mce): a sent barcode replaces it.
+	replace_barcode = bool(barcode) and not any(row.barcode == barcode for row in item.barcodes)
+	if replace_barcode:
+		_check_barcode(ctx, barcode, item.name)
+	elif "barcode" in raw and not barcode:
+		ctx.reject(_("barcode cannot be empty"))
 
 	supplier = clean(raw.get("supplier"))
 	if supplier:
@@ -233,7 +241,10 @@ def _update(name, raw, ctx):
 		item.stock_uom = ctx.value(stock_uom)
 	if brand:
 		item.brand = ctx.value(brand)
-	if add_barcode:
+	if flavor:
+		item.custom_flavor = ctx.value(flavor)
+	if replace_barcode:
+		item.set("barcodes", [])
 		item.append("barcodes", {"barcode": barcode})
 	if supplier:
 		supplier = ctx.value(supplier)
@@ -251,6 +262,6 @@ def _update(name, raw, ctx):
 
 	_save(item)
 	ctx.status = "Updated"
-	if add_barcode:
+	if replace_barcode:
 		cache()[("barcode", barcode)] = item.name
 	return item

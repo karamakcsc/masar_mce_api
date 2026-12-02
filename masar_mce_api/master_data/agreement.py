@@ -192,7 +192,8 @@ def _resolve_agreement_type(ctx, value):
 		return None
 
 	def create():
-		doc = frappe.get_doc({"doctype": "Supplier Agreement Type", "supplier_agreement_type": value})
+		# type_code is mandatory on the type; the received value is used for both
+		doc = frappe.get_doc({"doctype": "Supplier Agreement Type", "supplier_agreement_type": value, "type_code": value})
 		doc.insert(ignore_permissions=True)
 		remember("Supplier Agreement Type", doc.name)
 		return doc.name

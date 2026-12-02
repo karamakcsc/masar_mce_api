@@ -137,13 +137,37 @@ app_license = "mit"
 # ---------------
 # Hook on document methods and events
 
+doctype_js = {
+    "Item": "public/js/mce_sync_pending.js",
+    "Supplier": "public/js/mce_sync_pending.js",
+    "Blanket Order": "public/js/mce_sync_pending.js",
+}
+
 doc_events = {
-    "Item": {
-        "on_update": "masar_mce_api.custom.item.item.on_update",
-    },
     "Pricing Sheet": {
         "on_submit": "masar_mce_api.custom.pricing_sheet.pricing_sheet.on_submit"
-    }
+    },
+    # Outgoing APIs to the old MCE system (masar_mce_api.sender)
+    "Item": {
+        "on_update": "masar_mce_api.sender.send_item",
+        "after_rename": "masar_mce_api.sender.send_item_after_rename",
+    },
+    "Supplier": {
+        "on_update": "masar_mce_api.sender.send_supplier",
+        "after_rename": "masar_mce_api.sender.send_supplier_after_rename",
+    },
+    "Blanket Order": {
+        "on_submit": "masar_mce_api.sender.send_agreement",
+        "on_update_after_submit": "masar_mce_api.sender.send_agreement",
+    },
+    # MCE-owned master data: create / change / rename only through the API
+    **{
+        dt: {
+            "validate": "masar_mce_api.custom.master_data_lock.validate",
+            "before_rename": "masar_mce_api.custom.master_data_lock.before_rename",
+        }
+        for dt in ("Item Group", "Brand", "Flavor", "UOM", "Country")
+    },
 }
 
 # Scheduled Tasks
@@ -248,3 +272,7 @@ doc_events = {
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
 
+# Arabic translations of this app's messages
+fixtures = [
+    {"dt": "Translation", "filters": [["name", "like", "masar_mce_api-%"]]},
+]

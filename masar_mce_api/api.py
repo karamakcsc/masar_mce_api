@@ -19,36 +19,6 @@ def _get_max_batch_size():
     return configured if configured > 0 else DEFAULT_MAX_BATCH_SIZE
 
 
-def get_api_settings():
-    settings = frappe.get_single("API Settings")
-    if not settings.enabled:
-        frappe.throw("API Settings is disabled. Enable it before making this request.")
-    headers = json.loads(settings.headers) if settings.headers else {}
-    return settings.url, headers, settings.request_method, settings.timeout
-
-
-def insert_pos_item(payload_local_zone, payload_free_zone, transactional=False):
-    if payload_free_zone and payload_local_zone:
-        url, headers, method, timeout = get_api_settings()
-        if not url or not headers or not method or not timeout:
-            
-            frappe.throw("API Settings are not properly configured. Please check the settings.", alert=True, indicator="red")
-            return
-        free_zone_response = _send_outgoing_request("insert_pos_item", url, method, headers, payload_free_zone, timeout, transactional)
-        local_zone_response = _send_outgoing_request("insert_pos_item", url, method, headers, payload_local_zone, timeout, transactional)
-        if (
-            free_zone_response is not None
-            and local_zone_response is not None
-            and free_zone_response.status_code in SUCCESS_STATUS_CODES
-            and local_zone_response.status_code in SUCCESS_STATUS_CODES
-        ):
-            frappe.msgprint("Item Successfully inserted", alert=True, indicator="green")
-        else:
-            free_text = free_zone_response.text if free_zone_response is not None else _("request failed")
-            local_text = local_zone_response.text if local_zone_response is not None else _("request failed")
-            frappe.throw(f"Error in inserting item:<br>Local Zone response: {local_text}<br>Free Zone response: {free_text}")
-
-
 def _send_outgoing_request(api_name, url, method, headers, payload, timeout, transactional=False):
     """POST payload to the external system and log the call, masking
     credentials in headers.
@@ -111,6 +81,7 @@ def process_inventory_transaction():
     doctype's own validate() for the per-type business rules, and
     _save_transaction below for why one row's failure can never roll back or
     block another."""
+    frappe.local.lang = "en"  # responses to MCE are always English (API contract)
     request_id = frappe.generate_hash(length=10)
     started_at = now_datetime()
     log = _start_receive_log(request_id, started_at)
@@ -234,6 +205,7 @@ def _save_transaction(raw, log_name, request_id):
         frappe.log_error(frappe.get_traceback(), "MCE Inventory Transaction: unexpected error")
         return {
             "voucher_id": raw.get("voucher_id"),
+            "name": None,
             "status": "Rejected",
             "record": None,
             "reason": _("Unexpected system error while saving this transaction. It has been logged for investigation."),
@@ -242,6 +214,7 @@ def _save_transaction(raw, log_name, request_id):
 
     return {
         "voucher_id": doc.voucher_id,
+        "name": doc.name,
         "status": doc.validation_status,
         "record": doc.name,
         "reason": doc.rejection_reason,
@@ -273,6 +246,41 @@ def process_supplier_agreement():
     from masar_mce_api.master_data.runner import receive
 
     return receive("agreement")
+
+
+@frappe.whitelist(methods=["POST"])
+def process_item_group():
+    from masar_mce_api.master_data.runner import receive
+
+    return receive("item_group")
+
+
+@frappe.whitelist(methods=["POST"])
+def process_brand():
+    from masar_mce_api.master_data.runner import receive
+
+    return receive("brand")
+
+
+@frappe.whitelist(methods=["POST"])
+def process_flavor():
+    from masar_mce_api.master_data.runner import receive
+
+    return receive("flavor")
+
+
+@frappe.whitelist(methods=["POST"])
+def process_uom():
+    from masar_mce_api.master_data.runner import receive
+
+    return receive("uom")
+
+
+@frappe.whitelist(methods=["POST"])
+def process_country():
+    from masar_mce_api.master_data.runner import receive
+
+    return receive("country")
 
 
 def _start_receive_log(request_id, started_at, api_name="process_inventory_transaction", http_method="POST"):

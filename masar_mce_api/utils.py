@@ -175,7 +175,7 @@ def get_active_supplier_agreement(item_code):
     """Return the Blanket Order (Supplier Agreement) currently active for an
     Item: Item.custom_latest_sa if set, otherwise the most recent submitted
     Blanket Order with custom_status = Active that lists this item. Mirrors
-    masar_mce's own custom/Item/item.py::update_pos_item resolution."""
+    the Item -> active agreement resolution."""
     cache = _lookup_cache()["agreement"]
     if item_code not in cache:
         latest_sa = frappe.db.get_value("Item", item_code, "custom_latest_sa")

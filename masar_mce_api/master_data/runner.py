@@ -11,7 +11,7 @@ from frappe import _
 from frappe.utils import now_datetime, strip_html
 
 from masar_mce_api.api import _finish_log, _finish_with_error, _parse_records, _start_receive_log
-from masar_mce_api.master_data import agreement, item, supplier
+from masar_mce_api.master_data import agreement, item, simple_masters, supplier
 from masar_mce_api.master_data.common import Rejected, RecordContext, clean, reset_cache
 
 APIS = {
@@ -42,6 +42,24 @@ APIS = {
 		label="Supplier Agreement API",
 		process=agreement.process,
 	),
+	**{
+		kind: frappe._dict(
+			api_name=f"process_{kind}",
+			enabled_field=f"{kind}_api_enabled",
+			list_key=list_key,
+			key_field=simple_masters.SPECS[kind].code_tag,
+			record_type=simple_masters.SPECS[kind].doctype,
+			label=_("{0} API").format(simple_masters.SPECS[kind].doctype),
+			process=simple_masters.processor(kind),
+		)
+		for kind, list_key in (
+			("item_group", "item_groups"),
+			("brand", "brands"),
+			("flavor", "flavors"),
+			("uom", "uoms"),
+			("country", "countries"),
+		)
+	},
 }
 
 UNEXPECTED = "Unexpected system error while processing this record. It has been logged for investigation."
@@ -49,6 +67,9 @@ UNEXPECTED = "Unexpected system error while processing this record. It has been 
 
 def receive(kind):
 	api = APIS[kind]
+	# Responses to MCE are always English (the API contract), whatever the
+	# API user's language; Arabic translations are for the ERPNext screens.
+	frappe.local.lang = "en"
 	request_id = frappe.generate_hash(length=10)
 	started_at = now_datetime()
 	log = _start_receive_log(request_id, started_at, api.api_name)
@@ -67,6 +88,10 @@ def receive(kind):
 
 	try:
 		reset_cache()
+		# Item Group / Brand / Flavor / UOM / Country may be written only here
+		# (masar_mce_api.custom.master_data_lock), including masters that the
+		# Item / Supplier APIs auto-create.
+		frappe.flags.mce_api_master_data = True
 		results = [_process_record(api, raw, idx, log.name, request_id) for idx, raw in enumerate(records)]
 	except Exception:
 		# Only reachable if the per-record guard itself fails (e.g. lost DB
@@ -77,6 +102,8 @@ def receive(kind):
 		log.db_set("application_status", "Error")
 		frappe.db.commit()
 		return response
+	finally:
+		frappe.flags.mce_api_master_data = False
 
 	created = sum(1 for r in results if r["status"] == "Created")
 	updated = sum(1 for r in results if r["status"] == "Updated")
@@ -153,6 +180,7 @@ def _process_record(api, raw, idx, log_name, request_id):
 		frappe.log_error(frappe.get_traceback(), f"{api.api_name}: could not save MCE Master Data Record ({key})")
 		return {
 			api.key_field: key,
+			"name": None,
 			"status": "Rejected",
 			"record": None,
 			"document": None,
@@ -163,6 +191,7 @@ def _process_record(api, raw, idx, log_name, request_id):
 
 	return {
 		api.key_field: key,
+		"name": record.created_document_name,  # ERPNext ID of the Item / Supplier / ... record
 		"status": record.status,
 		"record": record.name,
 		"document": record.created_document_name,
